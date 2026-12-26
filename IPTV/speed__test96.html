@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#070d21">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Premium IPTV — Тест скорости</title>
+  <link rel="icon" href="favicon.ico" type="image/x-icon">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; margin: 0; }
+    body {
+      overflow: hidden;
+      color: #b6c8e8;
+      background: #070d21 radial-gradient(ellipse at 50% 49%, #0c2b54 0%, #091b3a 33%, #080f26 67%, #060a1b 100%);
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
+    }
+    .splash {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 5vh 5vw;
+    }
+    .logo {
+      display: block;
+      width: auto;
+      height: 79vh;
+      max-width: 74vw;
+      max-height: 85vh;
+      object-fit: contain;
+      filter: drop-shadow(0 1.2vh 1.4vh rgba(0,0,0,.46));
+    }
+    .waiting {
+      position: absolute;
+      top: 50%;
+      right: 7vw;
+      margin: 0;
+      transform: translate(50%, -50%) rotate(90deg);
+      white-space: nowrap;
+      font-size: 30px;
+      font-size: clamp(20px, 2.4vmin, 42px);
+      font-weight: 300;
+      letter-spacing: .24em;
+      color: #b7dafa;
+      text-shadow: 0 0 18px rgba(89, 190, 255, .48);
+      animation: breathe 2.2s ease-in-out infinite;
+    }
+    @keyframes breathe {
+      0%, 100% { opacity: .48; }
+      50% { opacity: 1; text-shadow: 0 0 28px rgba(89, 190, 255, .85); }
+    }
+    @media (prefers-reduced-motion: reduce) { .waiting { animation: none; } }
+    .status {
+      position: absolute;
+      bottom: 3vh;
+      left: 5vw;
+      right: 5vw;
+      margin: 0;
+      text-align: center;
+      font-size: clamp(14px, 1.4vw, 24px);
+      line-height: 1.5;
+    }
+    .status:empty { display: none; }
+  </style>
+</head>
+<body>
+  <main class="splash" aria-label="Premium IPTV">
+    <img class="logo" id="splashLogo" src="logo.png" alt="Premium IPTV">
+    <p class="waiting" role="status">Подождите</p>
+    <p class="status" id="status" role="status" aria-live="polite"></p>
+  </main>
+  <script>
+  (function () {
+    'use strict';
+    const routes = [
+      {id: 'ru', name: 'Россия', url: 'https://eiptv.duckdns.org/speedtest/'},
+      {id: 'eu', name: 'Европа', url: 'https://e-online.duckdns.org/speedtest/'}
+    ];
+    const PROBE_TIMEOUT = 6500;
+    const CHECK_INTERVAL = 30000;
+    const SPLASH_MIN = 2000;
+    const status = document.getElementById('status');
+    const logo = document.getElementById('splashLogo');
+    let generation = 0;
+    let busy = false;
+    let navigating = false;
+    let retryTimer = null;
+
+    const splashReady = new Promise(resolve => {
+      let settled = false;
+      function finish() {
+        if (settled) return;
+        settled = true;
+        clearTimeout(fallback);
+        setTimeout(resolve, SPLASH_MIN);
+      }
+      const fallback = setTimeout(finish, PROBE_TIMEOUT);
+      if (logo.complete) finish();
+      else {
+        logo.addEventListener('load', finish, {once: true});
+        logo.addEventListener('error', finish, {once: true});
+      }
+    });
+
+    const confirmations = new Map();
+    window.__eSpeedtestProbeOK = token => {
+      if (confirmations.has(token)) confirmations.set(token, true);
+    };
+
+    function probe(route, marker) {
+      return new Promise(resolve => {
+        const script = document.createElement('script');
+        const token = marker + '-' + route.id;
+        let finished = false;
+        const started = performance.now();
+        confirmations.set(token, false);
+        const deadline = setTimeout(() => finish(false), PROBE_TIMEOUT);
+
+        function finish(ok) {
+          if (finished) return;
+          finished = true;
+          clearTimeout(deadline);
+          script.onload = null;
+          script.onerror = null;
+          script.remove();
+          confirmations.delete(token);
+          resolve({ route, ok, latency: ok ? Math.round(performance.now() - started) : null });
+        }
+
+        script.async = true;
+        script.setAttribute('data-probe-token', token);
+        script.onload = () => finish(confirmations.get(token) === true);
+        script.onerror = () => finish(false);
+        script.src = route.url + 'js/health.js?check=' + encodeURIComponent(marker);
+        document.head.appendChild(script);
+      });
+    }
+
+    function select(results) {
+      const reachable = results.filter(r => r.ok);
+      if (!reachable.length) return null;
+      if (reachable.length === 1) return reachable[0];
+      const ru = results.find(r => r.route.id === 'ru');
+      const eu = results.find(r => r.route.id === 'eu');
+      return ru.latency - eu.latency >= Math.max(80, ru.latency * 0.25) ? eu : ru;
+    }
+
+    function isCurrentPage(url) {
+      const target = new URL(url, window.location.href);
+      const current = new URL(window.location.href);
+      const clean = path => path.replace(/\/index\.html$/i, '/').replace(/\/+$/, '') || '/';
+      return target.origin === current.origin && clean(target.pathname) === clean(current.pathname);
+    }
+
+    function retry() {
+      clearTimeout(retryTimer);
+      retryTimer = setTimeout(check, CHECK_INTERVAL);
+    }
+
+    async function check() {
+      if (busy || navigating) return;
+      clearTimeout(retryTimer);
+      busy = true;
+      const marker = Date.now().toString(36) + '-' + (++generation);
+      try {
+        const results = await Promise.all(routes.map(route => probe(route, marker)));
+        const selected = select(results);
+        await splashReady;
+        if (!selected) {
+          status.textContent = 'Нет ответа от серверов. Повторяем проверку автоматически.';
+          retry();
+          return;
+        }
+        if (isCurrentPage(selected.route.url)) {
+          status.textContent = 'Адрес заставки совпадает с адресом теста скорости.';
+          return;
+        }
+        navigating = true;
+        window.location.replace(selected.route.url);
+      } catch (error) {
+        navigating = false;
+        status.textContent = 'Не удалось открыть тест скорости. Повторяем проверку автоматически.';
+        retry();
+      } finally {
+        busy = false;
+      }
+    }
+
+    check();
+  })();
+  </script>
+</body>
+</html>
