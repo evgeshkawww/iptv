@@ -1,0 +1,71 @@
+name: Update IPTV Playlist
+
+on:
+  schedule:
+    # Запуск каждый день в 04:00 UTC / 07:00 МСК
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: iptv-repository-write
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.x'
+
+      - name: Run playlist script
+        run: python IPTV/style/update_playlist.py
+
+      - name: Commit and Push changes
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          for attempt in 1 2 3; do
+            git fetch --depth=1 origin main
+            base=$(git rev-parse FETCH_HEAD)
+            git read-tree "$base"
+
+            git add -- IPTV/assets/ropotel7844.m3u
+
+            if git diff --cached --quiet "$base"; then
+              echo "✅ Плейлист не изменился. Публикация не требуется." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+
+            tree=$(git write-tree)
+            commit=$(git commit-tree "$tree" -m "Auto-update playlist [skip ci]")
+
+            if git push --force-with-lease="refs/heads/main:$base" origin "$commit:refs/heads/main"; then
+              echo "✅ Плейлист успешно обновлён на GitHub." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+
+            echo "Попытка публикации $attempt не удалась."
+
+            if [[ "$attempt" -lt 3 ]]; then
+              sleep 10
+            fi
+          done
+
+          echo "❌ Не удалось опубликовать плейлист." >> "$GITHUB_STEP_SUMMARY"
+          exit 1
